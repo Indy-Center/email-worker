@@ -16,6 +16,8 @@ export default defineConfig(async () => {
 					bindings: {
 						TEST_MIGRATIONS: migrations,
 						PUBLIC_BASE_URL: 'https://email.test',
+						// No alerts unless a test asks for them with envWithLarry
+						ALERT_CHANNEL: '',
 						RESEND_API_KEY: 'test-resend-key',
 						UNSUBSCRIBE_SECRET: 'test-unsubscribe-secret'
 					},

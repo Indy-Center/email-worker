@@ -52,7 +52,7 @@ Delete a row from `unsubscribes` to re-subscribe someone. community-website does
 
 ## Staff alerts
 
-Alerts go to Discord as Larry (`LARRY.enqueue()`), in `ALERT_CHANNEL`: a channel name from Larry's `SEND_CHANNELS`, set in `wrangler.jsonc`. Empty, the default, sends none. They're only for things someone has to act on:
+Alerts go to Discord as Larry (`LARRY.enqueue()`), in `ALERT_CHANNEL`: a channel name from Larry's `SEND_CHANNELS`, set in `wrangler.jsonc` to `tech-team-alerts`, the channel Larry's own alerts use. Empty sends none. They're only for things someone has to act on:
 
 - **Emails the provider rejected** (a 4xx, like an unverified domain), and **emails on their last retry** before `email-dlq`. One alert per queue batch.
 
@@ -110,7 +110,7 @@ npx wrangler queues create email-queue
 npx wrangler queues create email-dlq
 ```
 
-For alerts, add a channel to Larry's `SEND_CHANNELS` (in indy-larry's deploy) and put its name in `ALERT_CHANNEL`.
+Alerts go to `tech-team-alerts`, which must stay in Larry's `SEND_CHANNELS` (indy-larry's `ENV_SEND_CHANNELS`); Larry's own alerts already need it there.
 
 Resend also needs `flyindycenter.com` verified (it gives DNS records to add in Cloudflare). The roster is ~160 people, over Resend's free daily limit, so a paid plan is needed. Deploying creates the `email.flyindycenter.com` custom domain that unsubscribe links point to.
 
