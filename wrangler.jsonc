@@ -10,23 +10,22 @@
 	},
 	"upload_source_maps": true,
 	"vars": {
-		"FACILITY_ID": "ZID",
 		"FACILITY_NAME": "Indy Center",
 		"FROM_ADDRESS": "Indy Center <noreply@flyindycenter.com>",
 		"REPLY_TO_ADDRESS": "",
 		"PUBLIC_BASE_URL": "https://email.flyindycenter.com",
-		// Where staff are alerted about emails that couldn't be sent and a failing roster sync: a channel
-		// name from Larry's SEND_CHANNELS. Empty sends no alerts.
-		"ALERT_CHANNEL": ""
+		// Where staff are alerted about emails that couldn't be sent: a channel name from Larry's
+		// SEND_CHANNELS (Larry's own alerts use the same one). Empty sends no alerts.
+		"ALERT_CHANNEL": "tech-team-alerts"
 	},
-	// Larry posts the staff alerts (src/alerts.ts)
-	"services": [{ "binding": "LARRY", "service": "indy-larry" }],
+	"services": [
+		// Larry posts the staff alerts (src/alerts.ts)
+		{ "binding": "LARRY", "service": "indy-larry" },
+		// The recipients: roster members with the email on their community-website account (src/recipients.ts)
+		{ "binding": "COMMUNITY", "service": "community-website", "entrypoint": "CommunityRpc" }
+	],
 	// Serves the unsubscribe page that links in every email point to
 	"routes": [{ "pattern": "email.flyindycenter.com", "custom_domain": true }],
-	// Refresh the recipient list from VATUSA hourly
-	"triggers": {
-		"crons": ["0 * * * *"]
-	},
 	"d1_databases": [
 		{
 			"binding": "DB",

@@ -3,97 +3,100 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { consumeEmailJobs, createBroadcast, getBroadcastStatus } from '../src/broadcasts';
 import {
 	envWithCapturedQueue,
+	envWithCommunity,
 	envWithLarry,
 	makeBatch,
-	makeMember,
-	mockUpstreams
+	makeRecipient,
+	mockResend
 } from './helpers/fixtures';
+import type { CommunityRecipient } from '../src/recipients';
 
 afterEach(() => {
 	vi.restoreAllMocks();
 });
 
 const roster = () => [
-	makeMember({ cid: 1, fname: 'Ada', email: 'ada@example.com', rating_short: 'S2' }),
-	makeMember({ cid: 2, fname: 'Bob', rating_short: 'C1', flag_broadcastOptedIn: null }),
-	makeMember({
-		cid: 3,
-		fname: 'Cy',
-		rating_short: 'S3',
-		membership: 'visit',
-		flag_homecontroller: false
-	}),
-	makeMember({ cid: 4, email: null })
+	makeRecipient({ cid: '1', firstName: 'Ada', email: 'ada@example.com', rating: 'S2' }),
+	makeRecipient({ cid: '2', firstName: 'Bob', rating: 'C1' }),
+	makeRecipient({ cid: '3', firstName: 'Cy', rating: 'S3' })
 ];
+
+/** The test env with a captured queue and a COMMUNITY answering from `recipients`. */
+function setup(
+	recipients: CommunityRecipient[] = roster(),
+	extra: { withoutEmail?: number; error?: Error } = {}
+) {
+	const community = { recipients, ...extra };
+	const { env: withCommunity } = envWithCommunity(env, community);
+	const { env: e, jobs } = envWithCapturedQueue(withCommunity);
+	return { env: e, jobs, community };
+}
 
 function recipientCids(jobs: { recipients: { cid: string }[] }[]) {
 	return jobs.flatMap((job) => job.recipients.map((r) => r.cid)).sort();
 }
 
+async function unsubscribe(cid: string) {
+	await env.DB.prepare('INSERT INTO unsubscribes (cid, unsubscribed_at) VALUES (?, 1)')
+		.bind(cid)
+		.run();
+}
+
 describe('createBroadcast', () => {
-	it('defaults to opted-in members with an email, home and visiting', async () => {
-		mockUpstreams({ members: roster() });
-		const { env: e, jobs } = envWithCapturedQueue(env);
+	it('defaults to everyone community-website returns', async () => {
+		const { env: e, jobs } = setup(roster(), { withoutEmail: 4 });
 
 		const result = await createBroadcast(e, { subject: 'Hello', html: '<p>Hi</p>' });
-		expect(result.recipientCount).toBe(2);
-		expect(recipientCids(jobs)).toEqual(['1', '3']);
-	});
-
-	it('includes members who have not opted in when asked', async () => {
-		mockUpstreams({ members: roster() });
-		const { env: e, jobs } = envWithCapturedQueue(env);
-
-		await createBroadcast(e, {
-			subject: 'Notice',
-			html: 'x',
-			audience: { includeNotOptedIn: true }
-		});
+		expect(result).toMatchObject({ recipientCount: 3, withoutEmail: 4 });
 		expect(recipientCids(jobs)).toEqual(['1', '2', '3']);
 	});
 
-	it('filters by membership and rating', async () => {
-		mockUpstreams({ members: roster() });
-		const { env: e, jobs } = envWithCapturedQueue(env);
+	it('queues only cid, email and first name for each recipient', async () => {
+		const { env: e, jobs } = setup([makeRecipient({ cid: '1', firstName: 'Ada' })]);
 
-		await createBroadcast(e, { subject: 'V', html: 'x', audience: { membership: ['visit'] } });
-		await createBroadcast(e, {
-			subject: 'C1',
-			html: 'x',
-			audience: { ratings: ['C1'], includeNotOptedIn: true }
-		});
-		expect(jobs.map((job) => job.recipients.map((r) => r.cid))).toEqual([['3'], ['2']]);
+		await createBroadcast(e, { subject: 'Hello', html: 'x' });
+		expect(jobs[0]!.recipients).toEqual([
+			{ cid: '1', email: 'member1@example.com', firstName: 'Ada' }
+		]);
 	});
 
-	it('excludes unsubscribed and inactive members', async () => {
-		const upstream = { members: roster() };
-		mockUpstreams(upstream);
-		const { env: e, jobs } = envWithCapturedQueue(env);
-		await createBroadcast(e, { subject: 'first', html: 'x' });
-		await env.DB.prepare("UPDATE members SET unsubscribed_at = 1 WHERE cid = '1'").run();
-		upstream.members = upstream.members.filter((m) => m.cid !== 3);
-		jobs.length = 0;
+	it('filters by rating', async () => {
+		const { env: e, jobs } = setup();
 
-		await expect(createBroadcast(e, { subject: 'second', html: 'x' })).rejects.toThrow(
-			'No roster members match this audience'
+		await createBroadcast(e, { subject: 'C1', html: 'x', audience: { ratings: ['C1', 'S3'] } });
+		expect(recipientCids(jobs)).toEqual(['2', '3']);
+	});
+
+	it('excludes unsubscribed members', async () => {
+		const { env: e, jobs } = setup();
+		await unsubscribe('1');
+
+		await createBroadcast(e, { subject: 'Hello', html: 'x' });
+		expect(recipientCids(jobs)).toEqual(['2', '3']);
+	});
+
+	it('throws when nobody matches the audience', async () => {
+		const { env: e, jobs } = setup();
+
+		await expect(
+			createBroadcast(e, { subject: 'x', html: 'x', audience: { ratings: ['I1'] } })
+		).rejects.toThrow('No roster members match this audience');
+		expect(jobs).toHaveLength(0);
+	});
+
+	it('fails, queueing nothing, when community-website is down', async () => {
+		const { env: e, jobs } = setup(roster(), { error: new Error('community-website is down') });
+
+		await expect(createBroadcast(e, { subject: 'x', html: 'x' })).rejects.toThrow(
+			'community-website is down'
 		);
-	});
-
-	it('uses the last synced roster when VATUSA is down', async () => {
-		const upstream = { members: roster() } as Parameters<typeof mockUpstreams>[0];
-		mockUpstreams(upstream);
-		const { env: e, jobs } = envWithCapturedQueue(env);
-		await createBroadcast(e, { subject: 'first', html: 'x' });
-		jobs.length = 0;
-		upstream.response = new Response('down', { status: 503 });
-		vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-		expect((await createBroadcast(e, { subject: 'second', html: 'x' })).recipientCount).toBe(2);
+		expect(jobs).toHaveLength(0);
 	});
 
 	it('splits large rosters into jobs of 50 recipients', async () => {
-		mockUpstreams({ members: Array.from({ length: 120 }, (_, i) => makeMember({ cid: i + 1 })) });
-		const { env: e, jobs } = envWithCapturedQueue(env);
+		const { env: e, jobs } = setup(
+			Array.from({ length: 120 }, (_, i) => makeRecipient({ cid: String(i + 1) }))
+		);
 
 		await createBroadcast(e, { subject: 'Big', html: 'x' });
 		expect(jobs.map((job) => job.recipients.length)).toEqual([50, 50, 20]);
@@ -103,7 +106,7 @@ describe('createBroadcast', () => {
 		[{ subject: '  ', html: 'x' }, 'Subject is required'],
 		[{ subject: 'ok', html: ' ' }, 'HTML body is required']
 	])('rejects %o', async (request, message) => {
-		const { env: e, jobs } = envWithCapturedQueue(env);
+		const { env: e, jobs } = setup();
 		await expect(createBroadcast(e, request)).rejects.toThrow(message);
 		expect(jobs).toHaveLength(0);
 	});
@@ -115,15 +118,16 @@ describe('consumeEmailJobs', () => {
 			subject: 'Hello',
 			html: '<p>Hi {{firstName}}</p>',
 			text: 'Hi {{firstName}}'
-		}
+		},
+		recipients: CommunityRecipient[] = roster().slice(0, 2)
 	) {
-		const { env: e, jobs } = envWithCapturedQueue(env);
+		const { env: e, jobs } = setup(recipients);
 		const { broadcastId } = await createBroadcast(e, request);
 		return { broadcastId, jobs };
 	}
 
 	it('sends one personalised email per recipient with unsubscribe links, and records them', async () => {
-		const upstream = mockUpstreams({ members: roster() });
+		const upstream = mockResend();
 		const { broadcastId, jobs } = await queueBroadcast();
 		const { batch, messages } = makeBatch(jobs);
 
@@ -133,7 +137,7 @@ describe('consumeEmailJobs', () => {
 		const emails = upstream.resendCalls[0]!.emails;
 		expect(emails.map((email) => email.to[0]).sort()).toEqual([
 			'ada@example.com',
-			'member3@example.com'
+			'member2@example.com'
 		]);
 		const ada = emails.find((email) => email.to[0] === 'ada@example.com')!;
 		expect(ada.from).toBe('Indy Center <noreply@flyindycenter.com>');
@@ -148,12 +152,25 @@ describe('consumeEmailJobs', () => {
 		});
 	});
 
+	it('keeps no email address in the delivery log', async () => {
+		mockResend();
+		const { broadcastId, jobs } = await queueBroadcast();
+
+		await consumeEmailJobs(makeBatch(jobs).batch, env);
+
+		const { results } = await env.DB.prepare('SELECT * FROM deliveries WHERE broadcast_id = ?')
+			.bind(broadcastId)
+			.all();
+		expect(results).toHaveLength(2);
+		expect(JSON.stringify(results)).not.toContain('@');
+	});
+
 	it('HTML-escapes names and puts the footer inside <body>', async () => {
-		const upstream = mockUpstreams({ members: [makeMember({ cid: 1, fname: '<b>Eve</b>' })] });
-		const { jobs } = await queueBroadcast({
-			subject: 's',
-			html: '<html><body>Hi {{firstName}}</body></html>'
-		});
+		const upstream = mockResend();
+		const { jobs } = await queueBroadcast(
+			{ subject: 's', html: '<html><body>Hi {{firstName}}</body></html>' },
+			[makeRecipient({ cid: '1', firstName: '<b>Eve</b>' })]
+		);
 
 		await consumeEmailJobs(makeBatch(jobs).batch, env);
 
@@ -163,7 +180,7 @@ describe('consumeEmailJobs', () => {
 	});
 
 	it("retries a rate-limited batch after the provider's retry-after", async () => {
-		const upstream = mockUpstreams({ members: roster() });
+		const upstream = mockResend();
 		const { broadcastId, jobs } = await queueBroadcast();
 		upstream.setResend(
 			() => new Response('slow down', { status: 429, headers: { 'retry-after': '7' } })
@@ -179,7 +196,7 @@ describe('consumeEmailJobs', () => {
 	});
 
 	it('backs off on provider server errors', async () => {
-		const upstream = mockUpstreams({ members: roster() });
+		const upstream = mockResend();
 		const { jobs } = await queueBroadcast();
 		upstream.setResend(() => new Response('oops', { status: 500 }));
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -190,7 +207,7 @@ describe('consumeEmailJobs', () => {
 	});
 
 	it('records a rejected batch as failed and does not retry it', async () => {
-		const upstream = mockUpstreams({ members: roster() });
+		const upstream = mockResend();
 		const { broadcastId, jobs } = await queueBroadcast();
 		upstream.setResend(() => new Response('domain not verified', { status: 403 }));
 		vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -204,7 +221,7 @@ describe('consumeEmailJobs', () => {
 	});
 
 	it('alerts staff once per batch about rejected emails', async () => {
-		const upstream = mockUpstreams({ members: roster() });
+		const upstream = mockResend();
 		const { jobs } = await queueBroadcast();
 		upstream.setResend(() => new Response('domain not verified', { status: 403 }));
 		vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -219,7 +236,7 @@ describe('consumeEmailJobs', () => {
 	});
 
 	it('alerts staff on the last retry before the dead letter queue, not before', async () => {
-		const upstream = mockUpstreams({ members: roster() });
+		const upstream = mockResend();
 		const { jobs } = await queueBroadcast();
 		upstream.setResend(() => new Response('oops', { status: 500 }));
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -236,7 +253,7 @@ describe('consumeEmailJobs', () => {
 	});
 
 	it('sends no alert when everything is delivered', async () => {
-		mockUpstreams({ members: roster() });
+		mockResend();
 		const { jobs } = await queueBroadcast();
 		const { env: e, alerts } = envWithLarry(env);
 
@@ -245,7 +262,7 @@ describe('consumeEmailJobs', () => {
 	});
 
 	it('never re-sends to someone already sent to when a message is redelivered', async () => {
-		const upstream = mockUpstreams({ members: roster() });
+		const upstream = mockResend();
 		const { jobs } = await queueBroadcast();
 
 		await consumeEmailJobs(makeBatch(jobs).batch, env);
@@ -257,18 +274,18 @@ describe('consumeEmailJobs', () => {
 	});
 
 	it('skips members who unsubscribed after the broadcast was queued', async () => {
-		const upstream = mockUpstreams({ members: roster() });
+		const upstream = mockResend();
 		const { jobs } = await queueBroadcast();
-		await env.DB.prepare("UPDATE members SET unsubscribed_at = 1 WHERE cid = '1'").run();
+		await unsubscribe('1');
 
 		await consumeEmailJobs(makeBatch(jobs).batch, env);
 		expect(upstream.resendCalls[0]!.emails.map((email) => email.to[0])).toEqual([
-			'member3@example.com'
+			'member2@example.com'
 		]);
 	});
 
 	it('uses the same idempotency key when a batch is retried', async () => {
-		const upstream = mockUpstreams({ members: roster() });
+		const upstream = mockResend();
 		const { jobs } = await queueBroadcast();
 		const keys: (string | null)[] = [];
 		upstream.setResend((emails, request) => {
@@ -286,7 +303,7 @@ describe('consumeEmailJobs', () => {
 	});
 
 	it('drops jobs for a broadcast that no longer exists', async () => {
-		mockUpstreams({ members: [] });
+		mockResend();
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		const { batch, messages } = makeBatch([
 			{ broadcastId: 'missing', recipients: [{ cid: '1', email: 'a@b.c', firstName: 'A' }] }

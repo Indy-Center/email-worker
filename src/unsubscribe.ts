@@ -45,9 +45,9 @@ export async function handleUnsubscribe(request: Request, env: Cloudflare.Env) {
 
 	if (request.method === 'POST') {
 		await env.DB.prepare(
-			'UPDATE members SET unsubscribed_at = ? WHERE cid = ? AND unsubscribed_at IS NULL'
+			'INSERT INTO unsubscribes (cid, unsubscribed_at) VALUES (?, ?) ON CONFLICT (cid) DO NOTHING'
 		)
-			.bind(Date.now(), cid)
+			.bind(cid, Date.now())
 			.run();
 		return page(
 			env,

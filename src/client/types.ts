@@ -1,18 +1,12 @@
 // src/client/types.ts
 
-export type Membership = 'home' | 'visit';
-
-/** Who a broadcast goes to. Everything is optional; `{}` means every opted-in roster member. */
+/**
+ * Who a broadcast goes to. Everything is optional; `{}` means everyone on the roster.
+ * Unsubscribed members are always excluded.
+ */
 export type Audience = {
-	/** Defaults to both home and visiting controllers. */
-	membership?: Membership[];
 	/** Short ratings to include, e.g. `['S1', 'S2']`. Defaults to all ratings. */
 	ratings?: string[];
-	/**
-	 * Also email members who haven't opted in to broadcasts on VATUSA. Defaults to `false`.
-	 * Meant for mandatory facility notices; unsubscribed members are always excluded.
-	 */
-	includeNotOptedIn?: boolean;
 };
 
 export type BroadcastRequest = {
@@ -29,6 +23,11 @@ export type BroadcastRequest = {
 export type BroadcastResult = {
 	broadcastId: string;
 	recipientCount: number;
+	/**
+	 * Roster members (of any rating) left out because they've never signed in to
+	 * community-website, so it has no email for them.
+	 */
+	withoutEmail: number;
 };
 
 export type BroadcastStatus = {
@@ -39,10 +38,4 @@ export type BroadcastStatus = {
 	failed: number;
 	pending: number;
 	createdAt: Date;
-};
-
-export type RosterSyncResult = {
-	members: number;
-	withEmail: number;
-	deactivated: number;
 };

@@ -16,7 +16,8 @@ export default defineConfig(async () => {
 					bindings: {
 						TEST_MIGRATIONS: migrations,
 						PUBLIC_BASE_URL: 'https://email.test',
-						VATUSA_API_KEY: 'test-vatusa-key',
+						// No alerts unless a test asks for them with envWithLarry
+						ALERT_CHANNEL: '',
 						RESEND_API_KEY: 'test-resend-key',
 						UNSUBSCRIBE_SECRET: 'test-unsubscribe-secret'
 					},
@@ -24,10 +25,36 @@ export default defineConfig(async () => {
 					// Consumer behaviour is tested by calling consumeEmailJobs directly.
 					queueProducers: { EMAIL_QUEUE: 'email-queue-test' },
 					queueConsumers: {},
+					workers: [
+						{
+							name: 'community-website',
+							modules: true,
+							compatibilityDate: '2026-08-01',
+							script: `
+									import { WorkerEntrypoint } from 'cloudflare:workers';
+									export default { fetch: () => new Response('community-website') };
+									export class CommunityRpc extends WorkerEntrypoint {
+										getBroadcastRecipients() {
+											return {
+												recipients: [
+													{ cid: '1', firstName: 'Ada', email: 'ada@example.com', rating: 'S2' },
+													{ cid: '2', firstName: 'Bob', email: 'bob@example.com', rating: 'C1' }
+												],
+												rosterSize: 3,
+												withoutEmail: 1
+											};
+										}
+									}
+								`
+						}
+					],
 					serviceBindings: {
 						EMAIL: kCurrentWorker,
 						// Larry isn't running in tests; alert tests pass a fake LARRY instead
-						LARRY: () => new Response('no Larry in tests', { status: 503 })
+						LARRY: () => new Response('no Larry in tests', { status: 503 }),
+						// A fake community-website with a real CommunityRpc entrypoint, for the RPC tests.
+						// Domain tests pass their own COMMUNITY via envWithCommunity instead.
+						COMMUNITY: { name: 'community-website', entrypoint: 'CommunityRpc' }
 					}
 				}
 			})

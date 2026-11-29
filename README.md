@@ -1,6 +1,6 @@
 # email-worker
 
-Cloudflare Worker that sends ARTCC-wide email broadcasts to the Indy Center roster. Other Workers call `broadcast()` over a service binding; the recipient list is the VATUSA facility roster, refreshed hourly, and emails go out through a queue with retries. Built on Hono + `WorkerEntrypoint`, with D1 holding the roster copy, unsubscribes and a delivery log.
+Cloudflare Worker that sends ARTCC-wide email broadcasts to the Indy Center roster. Other Workers call `broadcast()` over a service binding. Recipients are read from community-website at send time (roster members with the email on their site account), and emails go out through a queue with retries. Built on Hono + `WorkerEntrypoint`, with D1 holding only unsubscribes, broadcasts and a delivery log. No roster copy is kept.
 
 [![Build and Deploy](https://github.com/Indy-Center/email-worker/actions/workflows/build-and-deploy.yml/badge.svg)](https://github.com/Indy-Center/email-worker/actions/workflows/build-and-deploy.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -17,20 +17,19 @@ Published as `@indy-center/email` (built from `src/client/`). The binding target
 ```ts
 import type { EmailBinding } from '@indy-center/email';
 
-const { broadcastId, recipientCount } = await env.EMAIL.broadcast({
+const { broadcastId, recipientCount, withoutEmail } = await env.EMAIL.broadcast({
 	subject: 'FNO this Friday',
 	html: '<p>Hi {{firstName}},</p><p>…</p>', // {{firstName}} is filled in per recipient
 	text: 'Hi {{firstName}}, …', // optional plain-text version
-	audience: { membership: ['home'], ratings: ['S1', 'S2'] }, // optional; default is everyone opted in
+	audience: { ratings: ['S1', 'S2'] }, // optional; default is the whole roster
 	requestedBy: user.cid
 });
 ```
 
-- `broadcast(request)` — refreshes the roster, then queues one email per matching member. Resolves once queued with `{ broadcastId, recipientCount }`. Throws if the subject or body is empty, or nobody matches.
-- `getBroadcast(broadcastId)` — `{ sent, failed, pending, … }`, or `null`.
-- `syncRoster()` — refresh from VATUSA now instead of waiting for the cron.
+- `broadcast(request)`: reads the roster from community-website, then queues one email per matching member. Resolves once queued with `{ broadcastId, recipientCount, withoutEmail }`. Throws if the subject or body is empty, community-website can't be reached, or nobody matches.
+- `getBroadcast(broadcastId)`: `{ sent, failed, pending, … }`, or `null`.
 
-**Who gets emailed.** Active roster members (home and visiting) with an email on VATUSA who haven't unsubscribed. By default only members with VATUSA's broadcast opt-in flag set; pass `audience.includeNotOptedIn: true` for mandatory facility notices.
+**Who gets emailed.** Everyone on community-website's controller roster copy (from training-tools) who has signed in to community-website, so has an email on their account, and hasn't unsubscribed. Roster members who have never signed in can't be emailed; `withoutEmail` counts them. VATUSA's broadcast opt-in flag isn't used: our unsubscribe link is the opt-out.
 
 **Delivery.** Recipients are queued in jobs of 50; each job is one Resend batch call. Rate limits and provider errors retry with backoff (5 attempts, then `email-dlq`); rejected batches are recorded as failed. Every send is logged in `deliveries`, so a redelivered job never emails anyone twice, and the Resend `Idempotency-Key` covers a response lost after sending. Members who unsubscribe after a broadcast is queued are skipped.
 
@@ -42,29 +41,29 @@ const { broadcastId, recipientCount } = await env.EMAIL.broadcast({
 
 ## Bindings
 
-| Binding       | Type    | Purpose                                                       |
-| ------------- | ------- | ------------------------------------------------------------- |
-| `DB`          | D1      | `email_db`: roster copy, unsubscribes, broadcasts, deliveries |
-| `EMAIL_QUEUE` | Queue   | `email-queue`: recipient jobs, consumed by this Worker        |
-| `LARRY`       | Service | `indy-larry`: posts staff alerts to Discord                   |
+| Binding       | Type    | Purpose                                                                    |
+| ------------- | ------- | -------------------------------------------------------------------------- |
+| `DB`          | D1      | `email_db`: unsubscribes, broadcasts, deliveries (by CID)                  |
+| `EMAIL_QUEUE` | Queue   | `email-queue`: recipient jobs, consumed by this Worker                     |
+| `COMMUNITY`   | Service | `community-website`, entrypoint `CommunityRpc`: `getBroadcastRecipients()` |
+| `LARRY`       | Service | `indy-larry`: posts staff alerts to Discord                                |
 
-Cron `0 * * * *` refreshes the roster from VATUSA. People who leave the roster are marked inactive, not deleted; an empty or failed VATUSA response never deactivates anyone. Unsubscribes (`members.unsubscribed_at`) are never touched by a sync; clear the column to re-subscribe someone.
+Delete a row from `unsubscribes` to re-subscribe someone. community-website doesn't publish a types package, so the `CommunityRpc` contract is declared in `src/recipients.ts`; keep it in step with community-website's `src/lib/server/broadcastRecipients.ts`.
 
 ## Staff alerts
 
-Alerts go to Discord as Larry (`LARRY.enqueue()`), in `ALERT_CHANNEL`: a channel name from Larry's `SEND_CHANNELS`, set in `wrangler.jsonc`. Empty, the default, sends none. They're only for things someone has to act on:
+Alerts go to Discord as Larry (`LARRY.enqueue()`), in `ALERT_CHANNEL`: a channel name from Larry's `SEND_CHANNELS`, set in `wrangler.jsonc` to `tech-team-alerts`, the channel Larry's own alerts use. Empty sends none. They're only for things someone has to act on:
 
 - **Emails the provider rejected** (a 4xx, like an unverified domain), and **emails on their last retry** before `email-dlq`. One alert per queue batch.
-- **The roster sync failing**, or **VATUSA returning no email addresses** (a bad or underpowered `VATUSA_API_KEY`). Each is alerted once when it starts and stays quiet until it clears, so an outage doesn't post every hour.
 
-Alerts never ping anyone and never throw: if Larry is down or refuses the channel, the reason is logged and the send or sync carries on.
+Alerts never ping anyone and never throw: if Larry is down or refuses the channel, the reason is logged and the send carries on. A broadcast that can't reach community-website isn't alerted: it fails back to the caller, who is there to see it.
 
 ## Project layout
 
-- `src/index.ts` — `Email` `WorkerEntrypoint`: RPC methods, `fetch` → Hono, `scheduled` roster sync, `queue` consumer.
+- `src/index.ts` — `Email` `WorkerEntrypoint`: RPC methods, `fetch` → Hono, `queue` consumer.
 - `src/app.ts` — Hono app (`/healthz`, `/unsubscribe`).
 - `src/broadcasts.ts` — audience selection, queueing, the consumer and the delivery log.
-- `src/roster.ts` — VATUSA roster sync and the cron that alerts when it fails.
+- `src/recipients.ts` — reads the recipients from community-website (`COMMUNITY`).
 - `src/alerts.ts` — staff alerts through Larry.
 - `src/mailer.ts` — Resend client. The only provider-specific code; swap providers here.
 - `src/unsubscribe.ts` — signed unsubscribe links and the unsubscribe page.
@@ -75,7 +74,7 @@ Alerts never ping anyone and never throw: if Larry is down or refuses the channe
 
 ```bash
 npm install
-cp .dev.vars.example .dev.vars   # VATUSA key, Resend key, unsubscribe secret
+cp .dev.vars.example .dev.vars   # Resend key, unsubscribe secret
 npm run cf-typegen
 npm run db:migrate:local
 npm run dev                      # http://localhost:8787
@@ -98,7 +97,6 @@ Repository secrets:
 | Secret                       | Becomes                                                                     |
 | ---------------------------- | --------------------------------------------------------------------------- |
 | `CLOUDFLARE_WORKERS_API_KEY` | The deploy token: Workers Scripts:Edit, D1:Edit, Queues:Edit                |
-| `ENV_VATUSA_API_KEY`         | `VATUSA_API_KEY`: roster emails are only returned with it                   |
 | `ENV_RESEND_API_KEY`         | `RESEND_API_KEY`                                                            |
 | `ENV_UNSUBSCRIBE_SECRET`     | `UNSUBSCRIBE_SECRET`: signs unsubscribe links; changing it breaks sent ones |
 
@@ -112,7 +110,7 @@ npx wrangler queues create email-queue
 npx wrangler queues create email-dlq
 ```
 
-For alerts, add a channel to Larry's `SEND_CHANNELS` (in indy-larry's deploy) and put its name in `ALERT_CHANNEL`.
+Alerts go to `tech-team-alerts`, which must stay in Larry's `SEND_CHANNELS` (indy-larry's `ENV_SEND_CHANNELS`); Larry's own alerts already need it there.
 
 Resend also needs `flyindycenter.com` verified (it gives DNS records to add in Cloudflare). The roster is ~160 people, over Resend's free daily limit, so a paid plan is needed. Deploying creates the `email.flyindycenter.com` custom domain that unsubscribe links point to.
 
