@@ -1,0 +1,27 @@
+# prod
+dist/
+dist-check/
+
+# deps
+node_modules/
+.wrangler
+
+# env
+.env
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
+# generated types (npm run cf-typegen)
+worker-configuration.d.ts
+
+# editor
+.vscode/*
+!.vscode/settings.json
+.idea
+
+# logs
+*.log
+
+# misc
+.DS_Store

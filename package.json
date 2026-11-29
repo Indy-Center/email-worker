@@ -1,0 +1,49 @@
+{
+	"name": "@indy-center/email",
+	"version": "1.0.0",
+	"type": "module",
+	"files": [
+		"dist"
+	],
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
+	},
+	"scripts": {
+		"dev": "wrangler dev",
+		"deploy": "wrangler deploy",
+		"cf-typegen": "wrangler types",
+		"format": "prettier --write .",
+		"format:check": "prettier --check .",
+		"pretypecheck": "npm run build:lib",
+		"typecheck": "tsc --noEmit",
+		"build:lib": "tsc -p tsconfig.lib.json",
+		"prepublishOnly": "npm run build:lib",
+		"pretest": "npm run build:lib",
+		"test": "vitest run",
+		"test:watch": "vitest",
+		"db:migrate:local": "wrangler d1 migrations apply email_db --local"
+	},
+	"dependencies": {
+		"hono": "^4.13.23"
+	},
+	"devDependencies": {
+		"@cloudflare/vitest-pool-workers": "^0.23.0",
+		"@cloudflare/workers-types": "^5.20261129.1",
+		"@indy-center/indy-larry-worker": "^1.5.0",
+		"prettier": "^3.10.1",
+		"typescript": "^7.0.2",
+		"vitest": "^4.1.11",
+		"wrangler": "^4.169.1"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Indy-Center/email-worker.git"
+	},
+	"description": "Send ARTCC-wide email broadcasts to the Indy Center roster from other Indy Center Workers, over RPC"
+}

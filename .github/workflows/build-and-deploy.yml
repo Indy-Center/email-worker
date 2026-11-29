@@ -1,0 +1,91 @@
+name: Build and Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.event.repository.name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci # skipped if any check fails
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm ci
+
+      # Migrate first, so new code never runs against the old schema
+      - name: Apply D1 migrations
+        run: npx wrangler d1 migrations apply email_db --remote
+
+      - name: Deploy
+        run: npx wrangler deploy
+
+      - name: Set VATUSA_API_KEY
+        env:
+          VATUSA_API_KEY: ${{ secrets.ENV_VATUSA_API_KEY }}
+        run: printf '%s' "$VATUSA_API_KEY" | npx wrangler secret put VATUSA_API_KEY
+
+      - name: Set RESEND_API_KEY
+        env:
+          RESEND_API_KEY: ${{ secrets.ENV_RESEND_API_KEY }}
+        run: printf '%s' "$RESEND_API_KEY" | npx wrangler secret put RESEND_API_KEY
+
+      - name: Set UNSUBSCRIBE_SECRET
+        env:
+          UNSUBSCRIBE_SECRET: ${{ secrets.ENV_UNSUBSCRIBE_SECRET }}
+        run: printf '%s' "$UNSUBSCRIBE_SECRET" | npx wrangler secret put UNSUBSCRIBE_SECRET
+
+  publish-types:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # what npm checks to know the publish came from this workflow
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: https://registry.npmjs.org
+          cache: npm
+
+      - name: Is this version on npm already?
+        id: version
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already on npm; nothing to publish."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.version.outputs.publish == 'true'
+        run: npm install -g npm@latest
+
+      - if: steps.version.outputs.publish == 'true'
+        run: npm ci
+
+      - name: Publish
+        if: steps.version.outputs.publish == 'true'
+        run: npm publish --access public

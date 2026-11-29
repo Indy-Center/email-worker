@@ -1,0 +1,54 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "email",
+	"main": "src/index.ts",
+	"account_id": "afd63515948c9b2188ce14ef1504b2c1",
+	"compatibility_date": "2026-08-01",
+	"compatibility_flags": ["nodejs_compat"],
+	"observability": {
+		"enabled": true
+	},
+	"upload_source_maps": true,
+	"vars": {
+		"FACILITY_ID": "ZID",
+		"FACILITY_NAME": "Indy Center",
+		"FROM_ADDRESS": "Indy Center <noreply@flyindycenter.com>",
+		"REPLY_TO_ADDRESS": "",
+		"PUBLIC_BASE_URL": "https://email.flyindycenter.com",
+		// Where staff are alerted about emails that couldn't be sent and a failing roster sync: a channel
+		// name from Larry's SEND_CHANNELS. Empty sends no alerts.
+		"ALERT_CHANNEL": ""
+	},
+	// Larry posts the staff alerts (src/alerts.ts)
+	"services": [{ "binding": "LARRY", "service": "indy-larry" }],
+	// Serves the unsubscribe page that links in every email point to
+	"routes": [{ "pattern": "email.flyindycenter.com", "custom_domain": true }],
+	// Refresh the recipient list from VATUSA hourly
+	"triggers": {
+		"crons": ["0 * * * *"]
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "email_db",
+			// Replace with the id printed by `npx wrangler d1 create email_db`
+			"database_id": "00000000-0000-0000-0000-000000000000",
+			"migrations_dir": "src/migrations"
+		}
+	],
+	"queues": {
+		"producers": [{ "binding": "EMAIL_QUEUE", "queue": "email-queue" }],
+		"consumers": [
+			{
+				"queue": "email-queue",
+				"max_batch_size": 5,
+				"max_batch_timeout": 5,
+				// QUEUE_MAX_RETRIES in src/broadcasts.ts must match, so the last try is alerted before the dead letter queue
+				"max_retries": 5,
+				// One consumer at a time keeps us under the email provider's rate limit
+				"max_concurrency": 1,
+				"dead_letter_queue": "email-dlq"
+			}
+		]
+	}
+}

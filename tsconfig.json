@@ -1,0 +1,13 @@
+{
+	"compilerOptions": {
+		"target": "ESNext",
+		"module": "ESNext",
+		"moduleResolution": "Bundler",
+		"strict": true,
+		"skipLibCheck": true,
+		"lib": ["ESNext"],
+		"noUncheckedIndexedAccess": true,
+		"types": ["./worker-configuration.d.ts"]
+	},
+	"exclude": ["vitest.config.ts", "node_modules", "dist"]
+}
