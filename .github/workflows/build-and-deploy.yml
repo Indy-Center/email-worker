@@ -31,6 +31,38 @@ jobs:
 
       - run: npm ci
 
+      # Creates the queues and D1 database on the first deploy; later runs find them and skip ahead.
+      # wrangler.jsonc keeps a placeholder database_id, swapped here for the real one.
+      - name: Create Cloudflare resources if missing
+        run: |
+          set -euo pipefail
+          for queue in email-queue email-dlq; do
+            if npx wrangler queues info "$queue" >/dev/null 2>&1; then
+              echo "Queue $queue exists"
+            else
+              npx wrangler queues create "$queue"
+            fi
+          done
+
+          db_id() {
+            npx wrangler d1 list --json | node -e '
+              const out = require("fs").readFileSync(0, "utf8");
+              const db = JSON.parse(out.slice(out.indexOf("["))).find((d) => d.name === "email_db");
+              process.stdout.write(db ? db.uuid : "");
+            '
+          }
+          id=$(db_id)
+          if [ -z "$id" ]; then
+            npx wrangler d1 create email_db
+            id=$(db_id)
+          fi
+          if [ -z "$id" ]; then
+            echo "::error::Couldn't find or create the email_db D1 database"
+            exit 1
+          fi
+          echo "email_db is $id"
+          sed -i "s/00000000-0000-0000-0000-000000000000/$id/" wrangler.jsonc
+
       # Migrate first, so new code never runs against the old schema
       - name: Apply D1 migrations
         run: npx wrangler d1 migrations apply email_db --remote

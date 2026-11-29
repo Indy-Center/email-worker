@@ -104,13 +104,7 @@ Repository secrets:
 
 Publishing uses npm trusted publishing, so the package needs this repository and `build-and-deploy.yml` added as a trusted publisher on npmjs.com before the first publish.
 
-One-time setup before the first deploy:
-
-```bash
-npx wrangler d1 create email_db          # paste the id into wrangler.jsonc
-npx wrangler queues create email-queue
-npx wrangler queues create email-dlq
-```
+The deploy creates the `email_db` D1 database and the `email-queue` and `email-dlq` queues if they don't exist yet, and swaps the real database id in for the placeholder in `wrangler.jsonc`, so there are no manual Cloudflare steps.
 
 For alerts, add a channel to Larry's `SEND_CHANNELS` (in indy-larry's deploy) and put its name in `ALERT_CHANNEL`.
 
