@@ -31,7 +31,7 @@
 		{
 			"binding": "DB",
 			"database_name": "email_db",
-			// Replace with the id printed by `npx wrangler d1 create email_db`
+			// Placeholder: build-and-deploy.yml creates email_db if needed and swaps in its real id at deploy time
 			"database_id": "00000000-0000-0000-0000-000000000000",
 			"migrations_dir": "src/migrations"
 		}
