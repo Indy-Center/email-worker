@@ -38,11 +38,6 @@ jobs:
       - name: Deploy
         run: npx wrangler deploy
 
-      - name: Set VATUSA_API_KEY
-        env:
-          VATUSA_API_KEY: ${{ secrets.ENV_VATUSA_API_KEY }}
-        run: printf '%s' "$VATUSA_API_KEY" | npx wrangler secret put VATUSA_API_KEY
-
       - name: Set RESEND_API_KEY
         env:
           RESEND_API_KEY: ${{ secrets.ENV_RESEND_API_KEY }}

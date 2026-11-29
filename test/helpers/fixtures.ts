@@ -1,29 +1,41 @@
 import type { ChannelSend } from '@indy-center/indy-larry-worker';
 import { vi } from 'vitest';
 import type { EmailJob } from '../../src/broadcasts';
+import type { CommunityRecipient, CommunityRecipients } from '../../src/recipients';
 
-export type RosterMember = {
-	cid: number;
-	fname: string;
-	lname: string;
-	email: string | null;
-	rating_short: string;
-	membership: string;
-	flag_homecontroller: boolean;
-	flag_broadcastOptedIn: string | number | boolean | null;
-};
-
-export function makeMember(overrides: Partial<RosterMember> & { cid: number }): RosterMember {
+export function makeRecipient(
+	overrides: Partial<CommunityRecipient> & { cid: string }
+): CommunityRecipient {
 	return {
-		fname: `First${overrides.cid}`,
-		lname: `Last${overrides.cid}`,
+		firstName: `First${overrides.cid}`,
 		email: `member${overrides.cid}@example.com`,
-		rating_short: 'S2',
-		membership: 'home',
-		flag_homecontroller: true,
-		flag_broadcastOptedIn: 1,
+		rating: 'S2',
 		...overrides
 	};
+}
+
+/**
+ * An env whose COMMUNITY answers `getBroadcastRecipients()` from `roster`: its `recipients` and
+ * `withoutEmail`, or throws `roster.error` if set. Mutate `roster` between calls to change it.
+ */
+export function envWithCommunity(
+	env: Cloudflare.Env,
+	roster: { recipients: CommunityRecipient[]; withoutEmail?: number; error?: Error }
+) {
+	const calls: number[] = [];
+	const community = {
+		async getBroadcastRecipients(): Promise<CommunityRecipients> {
+			calls.push(Date.now());
+			if (roster.error) throw roster.error;
+			const withoutEmail = roster.withoutEmail ?? 0;
+			return {
+				recipients: roster.recipients,
+				rosterSize: roster.recipients.length + withoutEmail,
+				withoutEmail
+			};
+		}
+	};
+	return { env: { ...env, COMMUNITY: community } as unknown as Cloudflare.Env, calls };
 }
 
 type ResendHandler = (emails: ResendEmail[], request: Request) => Response | Promise<Response>;
@@ -38,22 +50,17 @@ export type ResendEmail = {
 };
 
 /**
- * Stubs global fetch: VATUSA serves `roster.members` (or `roster.response` if set), Resend
- * calls go to `onResend` (default: success). Returns the recorded Resend calls.
+ * Stubs global fetch so Resend calls go to `onResend` (default: success). Returns the recorded
+ * Resend calls.
  */
-export function mockUpstreams(roster: { members: RosterMember[]; response?: Response }) {
+export function mockResend() {
 	const resendCalls: { emails: ResendEmail[]; idempotencyKey: string | null }[] = [];
-	const vatusaCalls: string[] = [];
 	let onResend: ResendHandler = (emails) =>
 		Response.json({ data: emails.map((_, i) => ({ id: `re_${resendCalls.length}_${i}` })) });
 
 	vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
 		const request = new Request(input, init);
 		const url = new URL(request.url);
-		if (url.hostname === 'api.vatusa.net') {
-			vatusaCalls.push(request.url);
-			return roster.response?.clone() ?? Response.json({ data: roster.members });
-		}
 		if (url.hostname === 'api.resend.com') {
 			const emails = (await request.json()) as ResendEmail[];
 			const response = await onResend(emails, request);
@@ -67,7 +74,6 @@ export function mockUpstreams(roster: { members: RosterMember[]; response?: Resp
 
 	return {
 		resendCalls,
-		vatusaCalls,
 		setResend(handler: ResendHandler) {
 			onResend = handler;
 		}

@@ -1,13 +1,8 @@
 import { alertStaff } from './alerts';
 import { sendBatch, type OutgoingEmail } from './mailer';
-import { syncRoster } from './roster';
+import { fetchRecipients } from './recipients';
 import { escapeHtml, unsubscribeUrl } from './unsubscribe';
-import type {
-	BroadcastRequest,
-	BroadcastResult,
-	BroadcastStatus,
-	Membership
-} from './client/types';
+import type { BroadcastRequest, BroadcastResult, BroadcastStatus } from './client/types';
 
 const RECIPIENTS_PER_JOB = 50;
 const QUEUE_SEND_BATCH_LIMIT = 100;
@@ -38,34 +33,20 @@ export async function createBroadcast(
 	if (!subject) throw new Error('Subject is required');
 	if (!request.html?.trim()) throw new Error('HTML body is required');
 
-	// Email the current roster, but fall back to the last sync if VATUSA is down
-	try {
-		await syncRoster(env);
-	} catch (error) {
-		console.warn(`roster sync before broadcast failed; using the last synced roster: ${error}`);
-	}
+	// Asked fresh every time; if community-website is down the broadcast fails and the caller sees why
+	const roster = await fetchRecipients(env);
 
 	const audience = request.audience ?? {};
-	const membership: Membership[] = audience.membership?.length
-		? audience.membership
-		: ['home', 'visit'];
-	const ratings = audience.ratings?.length ? audience.ratings : null;
+	const ratings = audience.ratings?.length ? new Set(audience.ratings) : null;
+	const matching = roster.recipients.filter((r) => !ratings || ratings.has(r.rating));
 
-	const { results: recipients } = await env.DB.prepare(
-		`SELECT cid, email, first_name AS firstName FROM members
-		WHERE active = 1
-			AND email IS NOT NULL
-			AND unsubscribed_at IS NULL
-			AND membership IN (SELECT value FROM json_each(?1))
-			AND (?2 = 1 OR broadcast_opted_in = 1)
-			AND (?3 IS NULL OR rating IN (SELECT value FROM json_each(?3)))`
-	)
-		.bind(
-			JSON.stringify(membership),
-			audience.includeNotOptedIn ? 1 : 0,
-			ratings ? JSON.stringify(ratings) : null
-		)
-		.all<Recipient>();
+	const unsubscribed = await unsubscribedCids(
+		env,
+		matching.map((r) => r.cid)
+	);
+	const recipients: Recipient[] = matching
+		.filter((r) => !unsubscribed.has(r.cid))
+		.map(({ cid, email, firstName }) => ({ cid, email, firstName }));
 
 	if (recipients.length === 0) {
 		throw new Error('No roster members match this audience');
@@ -95,8 +76,24 @@ export async function createBroadcast(
 		await env.EMAIL_QUEUE.sendBatch(messages);
 	}
 
-	console.log(`broadcast ${broadcastId} queued for ${recipients.length} recipients`);
-	return { broadcastId, recipientCount: recipients.length };
+	console.log(
+		`broadcast ${broadcastId} queued for ${recipients.length} recipients (${roster.withoutEmail} on the roster without an email)`
+	);
+	return {
+		broadcastId,
+		recipientCount: recipients.length,
+		withoutEmail: roster.withoutEmail
+	};
+}
+
+/** Which of `cids` have unsubscribed. */
+async function unsubscribedCids(env: Cloudflare.Env, cids: string[]) {
+	const { results } = await env.DB.prepare(
+		'SELECT cid FROM unsubscribes WHERE cid IN (SELECT value FROM json_each(?))'
+	)
+		.bind(JSON.stringify(cids))
+		.all<{ cid: string }>();
+	return new Set(results.map((row) => row.cid));
 }
 
 export async function getBroadcastStatus(
@@ -163,10 +160,9 @@ export async function consumeEmailJobs(
 
 		// Skip anyone already sent to (a retried message) or who unsubscribed since it was queued
 		const { results: eligible } = await env.DB.prepare(
-			`SELECT cid FROM members
-			WHERE cid IN (SELECT value FROM json_each(?1))
-				AND unsubscribed_at IS NULL
-				AND cid NOT IN (SELECT cid FROM deliveries WHERE broadcast_id = ?2 AND status = 'sent')`
+			`SELECT value AS cid FROM json_each(?1)
+			WHERE value NOT IN (SELECT cid FROM unsubscribes)
+				AND value NOT IN (SELECT cid FROM deliveries WHERE broadcast_id = ?2 AND status = 'sent')`
 		)
 			.bind(JSON.stringify(job.recipients.map((r) => r.cid)), job.broadcastId)
 			.all<{ cid: string }>();
@@ -249,8 +245,8 @@ async function recordDeliveries(
 	error: string | null = null
 ) {
 	const statement = env.DB.prepare(
-		`INSERT INTO deliveries (broadcast_id, cid, email, status, provider_id, error, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO deliveries (broadcast_id, cid, status, provider_id, error, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (broadcast_id, cid) DO UPDATE SET
 			status = excluded.status,
 			provider_id = excluded.provider_id,
@@ -260,7 +256,7 @@ async function recordDeliveries(
 	const now = Date.now();
 	await env.DB.batch(
 		recipients.map((r, i) =>
-			statement.bind(broadcastId, r.cid, r.email, status, providerIds[i] ?? null, error, now)
+			statement.bind(broadcastId, r.cid, status, providerIds[i] ?? null, error, now)
 		)
 	);
 }

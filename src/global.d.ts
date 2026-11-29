@@ -4,7 +4,6 @@
 // from .dev.vars when present; declaring them here keeps CI typechecks working without it.
 declare namespace Cloudflare {
 	interface Env {
-		VATUSA_API_KEY: string;
 		RESEND_API_KEY: string;
 		UNSUBSCRIBE_SECRET: string;
 	}

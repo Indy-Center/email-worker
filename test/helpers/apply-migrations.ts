@@ -8,7 +8,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
 	await env.DB.batch(
-		['members', 'broadcasts', 'deliveries', 'sync_state'].map((table) =>
+		['unsubscribes', 'broadcasts', 'deliveries'].map((table) =>
 			env.DB.prepare(`DELETE FROM ${table}`)
 		)
 	);

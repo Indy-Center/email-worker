@@ -1,20 +1,13 @@
 import { env } from 'cloudflare:workers';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { unsubscribeUrl } from '../src/unsubscribe';
 
 async function unsubscribedAt(cid: string) {
-	const row = await env.DB.prepare('SELECT unsubscribed_at FROM members WHERE cid = ?')
+	const row = await env.DB.prepare('SELECT unsubscribed_at FROM unsubscribes WHERE cid = ?')
 		.bind(cid)
-		.first<{ unsubscribed_at: number | null }>();
-	return row?.unsubscribed_at;
+		.first<{ unsubscribed_at: number }>();
+	return row?.unsubscribed_at ?? null;
 }
-
-beforeEach(async () => {
-	await env.DB.prepare(
-		`INSERT INTO members (cid, first_name, last_name, email, rating, membership, updated_at)
-		VALUES ('42', 'Ada', 'L', 'ada@example.com', 'S2', 'home', 0)`
-	).run();
-});
 
 describe('GET /healthz', () => {
 	it('responds ok', async () => {
@@ -41,6 +34,17 @@ describe('/unsubscribe', () => {
 
 		expect(res.status).toBe(200);
 		expect(await unsubscribedAt('42')).toEqual(expect.any(Number));
+	});
+
+	it('keeps the first unsubscribe time when the link is used twice', async () => {
+		const url = await unsubscribeUrl(env, '42');
+		await env.EMAIL.fetch(url, { method: 'POST' });
+		const first = await unsubscribedAt('42');
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		const res = await env.EMAIL.fetch(url, { method: 'POST' });
+
+		expect(res.status).toBe(200);
+		expect(await unsubscribedAt('42')).toBe(first);
 	});
 
 	it('rejects a forged token', async () => {

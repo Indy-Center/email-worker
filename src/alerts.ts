@@ -2,10 +2,10 @@ import type { LarryBinding } from '@indy-center/indy-larry-worker';
 
 /**
  * Staff alerts, posted as Larry (the `indy-larry` Worker) to ALERT_CHANNEL, one of Larry's
- * SEND_CHANNELS names. Only for things someone has to act on: emails that couldn't be sent and a
- * roster that couldn't be refreshed. With ALERT_CHANNEL empty, nothing is sent.
+ * SEND_CHANNELS names. Only for things someone has to act on: emails that couldn't be sent. With
+ * ALERT_CHANNEL empty, nothing is sent.
  *
- * Alerting never throws: a broken alert must not fail the send or the sync it's reporting on.
+ * Alerting never throws: a broken alert must not fail the send it's reporting on.
  */
 
 const MAX_DESCRIPTION = 4000;
